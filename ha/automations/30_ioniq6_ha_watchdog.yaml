@@ -1,0 +1,91 @@
+# Ioniq 6 HA watchdog. Installed by ha/install.sh as
+# /opt/homeassistant/automations/30_ioniq6_ha_watchdog.yaml (a bare list).
+#
+# Notices when the Hyundai / Kia Connect (kia_uvo) integration stops working and tells the
+# OnePlus 13. "Not working" means, for 15 minutes in a row:
+#   - the car's lock or battery entity is unavailable, or
+#   - HA hasn't read Bluelink for 2 hours (sensor.ioniq_6_last_scanned_at; kia_uvo reads every
+#     30 minutes, so that is four missed reads). The car's own timestamp is not used, because a
+#     parked car rarely reports and that is normal.
+# It then reloads kia_uvo once (and Ioniq 6 Extras, which holds kia_uvo's login) and says
+# whether that fixed it. Reloading only signs in again and reads Bluelink's stored status:
+# it never wakes the car or sends a command.
+
+- id: ioniq6_ha_watchdog
+  alias: "Ioniq 6: HA watchdog"
+  description: >-
+    Notifies the phone when the Hyundai integration is unavailable or hasn't read Bluelink for
+    2 hours, reloads it once, and reports whether it recovered. Never sends car commands.
+  mode: single
+  max_exceeded: silent
+  triggers:
+    # Fires once when the link goes bad (a template trigger only fires on false -> true).
+    - trigger: template
+      value_template: >-
+        {% set scanned = states('sensor.ioniq_6_last_scanned_at') | as_datetime(none) %}
+        {{ is_state('lock.ioniq_6_door_lock', 'unavailable')
+           or is_state('sensor.ioniq_6_ev_battery_level', 'unavailable')
+           or scanned is none
+           or now() - scanned > timedelta(hours=2) }}
+      for:
+        minutes: 15
+  actions:
+    - variables:
+        problem: >-
+          {% set scanned = states('sensor.ioniq_6_last_scanned_at') | as_datetime(none) %}
+          {% if is_state('lock.ioniq_6_door_lock', 'unavailable') %}The Hyundai integration's car entities are unavailable.
+          {%- elif scanned is none %}Home Assistant has no record of reading Bluelink.
+          {%- else %}Home Assistant last read Bluelink {{ relative_time(scanned) }} ago.{% endif %}
+    - action: notify.mobile_app_cph2655
+      data:
+        title: Ioniq 6 link to Bluelink is down
+        message: "{{ problem }} Reloading the Hyundai integration once."
+    - action: homeassistant.reload_config_entry
+      target:
+        entity_id: lock.ioniq_6_door_lock
+      continue_on_error: true
+    - delay:
+        minutes: 1
+    # Ioniq 6 Extras keeps a reference to kia_uvo's login, so refresh it too (read-only).
+    - action: homeassistant.reload_config_entry
+      target:
+        entity_id: switch.ioniq_6_valet_mode
+      continue_on_error: true
+    - wait_template: >-
+        {% set scanned = states('sensor.ioniq_6_last_scanned_at') | as_datetime(none) %}
+        {{ not (is_state('lock.ioniq_6_door_lock', 'unavailable')
+                or is_state('sensor.ioniq_6_ev_battery_level', 'unavailable')
+                or scanned is none
+                or now() - scanned > timedelta(hours=2)) }}
+      timeout:
+        minutes: 10
+    - if:
+        - condition: template
+          value_template: "{{ wait.completed }}"
+      then:
+        - action: notify.mobile_app_cph2655
+          data:
+            title: Ioniq 6 link is back
+            message: Reloading the Hyundai integration fixed it.
+        - stop: Recovered after reload
+    - action: notify.mobile_app_cph2655
+      data:
+        title: Ioniq 6 link still down
+        message: >-
+          Reloading didn't help. Open Settings > Devices & services > Hyundai / Kia Connect in
+          Home Assistant; it may need you to sign in again. The app switches to direct Bluelink
+          if you set that up.
+    # Say when it comes back on its own (or after a fix), up to a day later.
+    - wait_template: >-
+        {% set scanned = states('sensor.ioniq_6_last_scanned_at') | as_datetime(none) %}
+        {{ not (is_state('lock.ioniq_6_door_lock', 'unavailable')
+                or is_state('sensor.ioniq_6_ev_battery_level', 'unavailable')
+                or scanned is none
+                or now() - scanned > timedelta(hours=2)) }}
+      timeout:
+        hours: 24
+      continue_on_timeout: false
+    - action: notify.mobile_app_cph2655
+      data:
+        title: Ioniq 6 link is back
+        message: The Hyundai integration is reading Bluelink again.

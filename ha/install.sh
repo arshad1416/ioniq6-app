@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Installs the Ioniq 6 Home Assistant pieces on the Pi:
-#   automations/27_ioniq6_*.yaml       -> /opt/homeassistant/automations/
+#   automations/NN_ioniq6_*.yaml       -> /opt/homeassistant/automations/
 #   custom_components/ioniq6_extras/   -> /opt/homeassistant/custom_components/
 # Anything it replaces is backed up first. Run from a checkout of this repo:
 #   git -C ~/ioniq6-app pull && sudo ~/ioniq6-app/ha/install.sh

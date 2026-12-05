@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 
 import '../car/car_store.dart';
@@ -28,27 +29,60 @@ class HoldButton extends StatefulWidget {
 }
 
 class _HoldButtonState extends State<HoldButton> with SingleTickerProviderStateMixin {
+  int? _pointer;
+  Offset? _downPosition;
+
   late final AnimationController _c = AnimationController(vsync: this, duration: widget.holdFor)
     ..addStatusListener((s) {
       if (s == AnimationStatus.completed) {
-        HapticFeedback.heavyImpact();
-        widget.onHeld();
+        final shouldFire = _pointer != null && widget.enabled;
+        _pointer = null;
         _c.value = 0;
+        if (shouldFire) {
+          HapticFeedback.heavyImpact();
+          widget.onHeld();
+        }
       }
     });
 
-  void _down() {
-    if (!widget.enabled) return;
+  void _down(PointerDownEvent event) {
+    if (!widget.enabled || _pointer != null) return;
+    _pointer = event.pointer;
+    _downPosition = event.position;
     HapticFeedback.selectionClick();
     _c.forward(from: 0);
   }
 
-  void _up() {
+  void _up(PointerEvent event) {
+    if (_pointer != event.pointer) return;
+    _pointer = null;
     if (_c.isAnimating) {
       _c.animateBack(0, duration: const Duration(milliseconds: 200));
       ScaffoldMessenger.maybeOf(context)
         ?..hideCurrentSnackBar()
         ..showSnackBar(const SnackBar(content: Text('Press and hold to confirm'), duration: Duration(seconds: 1)));
+    }
+  }
+
+  void _move(PointerMoveEvent event) {
+    if (_pointer != event.pointer) return;
+    final box = context.findRenderObject() as RenderBox?;
+    // Raw pointer listeners do not lose to a parent scroll recognizer. Cancel
+    // meaningful motion even inside the button so scrolling never confirms it.
+    final moved = _downPosition != null && (event.position - _downPosition!).distance > kTouchSlop;
+    if (moved || (box != null && !(Offset.zero & box.size).contains(event.localPosition))) {
+      _pointer = null;
+      _c.reset();
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant HoldButton oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _c.duration = widget.holdFor;
+    if (!widget.enabled) {
+      _pointer = null;
+      _c.reset();
     }
   }
 
@@ -63,23 +97,24 @@ class _HoldButtonState extends State<HoldButton> with SingleTickerProviderStateM
     button: true,
     onLongPress: widget.enabled ? widget.onHeld : null,
     child: Listener(
-      onPointerDown: (_) => _down(),
-      onPointerUp: (_) => _up(),
-      onPointerCancel: (_) => _up(),
+      onPointerDown: _down,
+      onPointerMove: _move,
+      onPointerUp: _up,
+      onPointerCancel: _up,
       child: AnimatedBuilder(animation: _c, builder: (context, _) => widget.builder(context, _c.value)),
     ),
   );
 }
 
-/// Sends [cmd] and reports failures in a snackbar.
-Future<void> runCommand(BuildContext context, CarCommand cmd) async {
+/// Sends [cmd] and reports failures in a snackbar. True when it was sent.
+Future<bool> runCommand(BuildContext context, CarCommand cmd) async {
   final store = AppScope.of(context);
   final messenger = ScaffoldMessenger.of(context);
   if (store.settings.biometricCommands &&
       !store.isDemo &&
       !await Biometrics.confirm('Confirm to ${cmd.label.toLowerCase()}')) {
     messenger.showSnackBar(SnackBar(content: Text('${cmd.label}: not confirmed, nothing sent')));
-    return;
+    return false;
   }
   final direct = store.usingDirect;
   try {
@@ -93,11 +128,13 @@ Future<void> runCommand(BuildContext context, CarCommand cmd) async {
         ),
       ),
     );
+    return true;
   } on CommandsDisabled catch (e) {
     messenger.showSnackBar(SnackBar(content: Text('$e')));
   } catch (e) {
     messenger.showSnackBar(SnackBar(content: Text('${cmd.label} failed: $e')));
   }
+  return false;
 }
 
 /// A switch that only changes with a press-and-hold, sending [command] for

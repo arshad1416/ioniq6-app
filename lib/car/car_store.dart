@@ -14,6 +14,7 @@ import 'camera_cache.dart';
 import 'car_state.dart';
 import 'outside_weather.dart';
 import 'commands.dart';
+import 'charge_schedule.dart';
 import 'demo_data.dart';
 import 'health.dart';
 import 'settings.dart';
@@ -403,14 +404,19 @@ class CarStore extends ChangeNotifier {
     final client = _client;
     if (client == null) return;
     try {
-      final changes = await client.history(E.activity, DateTime.now().subtract(const Duration(hours: 48)));
+      final map = _map;
+      final changes = await client.history(
+        E.activity.map(map.actual).toList(),
+        DateTime.now().subtract(const Duration(hours: 48)),
+      );
       final last = <String, String>{};
       final out = <ActivityItem>[];
       for (final c in changes) {
-        final before = last[c.entityId];
-        last[c.entityId] = c.state;
+        final id = map.canonical(c.entityId);
+        final before = last[id];
+        last[id] = c.state;
         if (before == null || before == c.state) continue;
-        final title = _describe(c.entityId, c.state);
+        final title = _describe(id, c.state);
         if (title != null) out.add(ActivityItem(c.lastChanged, title));
       }
       _history = out;
@@ -442,7 +448,7 @@ class CarStore extends ChangeNotifier {
     final client = _client;
     if (client == null) return const [];
     final now = DateTime.now();
-    return client.statistics(E.odometer, DateTime(now.year, now.month - 5));
+    return client.statistics(_map.actual(E.odometer), DateTime(now.year, now.month - 5));
   }
 
   bool locating = false;
@@ -551,9 +557,13 @@ class CarStore extends ChangeNotifier {
       StopClimateCommand() => !car.climateOn,
       StartChargeCommand() => car.charging,
       StopChargeCommand() => !car.charging,
-      SetChargeLimitsCommand(:final ac) => car.acLimit == ac,
+      SetChargeLimitsCommand(:final ac, :final dc) => car.acLimit == ac && car.dcLimit == dc,
       ValetCommand(:final on) => car.valetOn == on,
       PreconditionCommand(:final on) => car.preconditioningOn == on,
+      SetOffPeakCommand(:final mode, :final start, :final end) => switch (car.chargeSchedule) {
+        final s? => s.mode == mode && (mode == OffPeakMode.off || (s.start == start && s.end == end)),
+        null => false,
+      },
       null => false,
       _ => true,
     };
@@ -603,6 +613,26 @@ class CarStore extends ChangeNotifier {
         set(E.valet, on ? 'on' : 'off');
       case PreconditionCommand(:final on):
         set(E.preconditioning, on ? 'on' : 'off');
+      case SetOffPeakCommand(:final mode, :final start, :final end):
+        final prev = car.entities.where((e) => e.entityId == E.carData).firstOrNull;
+        final data = prev?.attributes['vehicle_data'];
+        final status = data is Map ? data['status'] : null;
+        final ev = status is Map ? status['evStatus'] : null;
+        final info = ev is Map ? ev['reservChargeInfos'] : null;
+        if (info is Map) {
+          car = car.withEntity(
+            EntityState(E.carData, prev!.state, {
+              ...prev.attributes,
+              'vehicle_data': {
+                ...data as Map,
+                'status': {
+                  ...status as Map,
+                  'evStatus': {...ev as Map, 'reservChargeInfos': withOffPeak(info, mode, start, end)},
+                },
+              },
+            }, now),
+          );
+        }
       case OpenChargePortCommand() || FlashCommand() || HonkCommand() || TakeCameraShotsCommand():
         break;
     }

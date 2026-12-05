@@ -6,7 +6,7 @@ Everything the phone app needs on the Home Assistant side lives here.
 | --- | --- |
 | `automations/27_ioniq6_walkaway_lock.yaml` | Walk-away lock (dry run until you switch it off). |
 | `automations/28_ioniq6_locate_on_park.yaml` | Asks the car where it's parked when your phone leaves it. |
-| `automations/29_ioniq6_departure_prep.yaml` | Departure prep: 30 min before a timed Google Calendar event with a location, starts 15 min of climate. Dry run (notify only) unless the toggle helper `input_boolean.ioniq6_departure_prep_live` exists and is on. |
+| `automations/29_ioniq6_departure_prep.yaml` | Departure prep: 30 min before a timed Google Calendar event with a location, works out which car you'll take and starts 15 min of climate only if it's the Ioniq 6. A tag in the event ("Ioniq"/"i6" or "VF9"/"VinFast") decides; otherwise it checks whether your phone is by each car and whether each car's range covers the round trip (distance from the Google Travel Time integration), and asks for a tag when it can't tell. Dry run (notify only) unless the toggle helper `input_boolean.ioniq6_departure_prep_live` exists and is on. |
 | `custom_components/ioniq6_extras/` | The "Ioniq 6 Extras" add-on: parked location, valet mode, battery warming and the 360 camera. |
 | `install.sh` | Copies all of it into `/opt/homeassistant`, backing up whatever it replaces. |
 
@@ -36,4 +36,4 @@ still only one Bluelink sign-in.
 | `switch.ioniq_6_battery_preconditioning` | Warms the battery for fast charging (Bluelink evc/prcndtngon, off). A car command. |
 | `ioniq6_extras.take_360_shots` | Asks the car for new shots. Wakes the car and counts against Bluelink's daily and monthly limits. |
 
-Tests for the Bluelink client: `python -m pytest ha/tests` (needs pytest and Pillow).
+Tests for the Bluelink client and the departure-prep car choice: `python -m pytest ha/tests` (needs pytest, Pillow, Jinja2 and PyYAML).

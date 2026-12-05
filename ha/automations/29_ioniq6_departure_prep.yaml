@@ -18,8 +18,10 @@
 #      - Only one car passes: that's the pick.
 #      - Both pass: the one parked closer to the event, if it's over 2 km closer.
 #        Otherwise it can't tell (e.g. both charged at home) and asks for a tag.
-#      - Anything it can't read (no location, no range, no route) never rules a
-#        car out, so missing VF9 data leads to a question, not a guess.
+#      - Anything it can't read (no location, no range) never rules a car out, so
+#        missing VF9 data leads to a question, not a guess.
+#   It skips, silently, events whose place is empty, a link, an online meeting
+#   (Zoom, Teams, Meet...), or anything Google Maps can't route to.
 #   It only ever prepares the Ioniq 6. For the VF9 it just says so: there is no
 #   VF9 control here.
 #
@@ -47,11 +49,14 @@
       offset: "-0:30:0"
       entity_id: calendar.work
   conditions:
-    # Only events with somewhere to drive to, and not all-day events.
+    # Only timed events whose place is somewhere to drive to: not empty, not a link,
+    # not an online meeting. Places Google Maps can't route to are skipped below.
     - condition: template
       value_template: >-
-        {{ not trigger.calendar_event.all_day
-           and (trigger.calendar_event.location | default('', true) | trim) != '' }}
+        {% set loc = trigger.calendar_event.location | default('', true) | trim | lower %}
+        {{ not trigger.calendar_event.all_day and loc != ''
+           and '://' not in loc and not loc.startswith('www.')
+           and not loc is search('\\b(zoom|teams|google meet|meet\\.google|webex|skype|online|virtual|phone|call|tbd|tba)\\b') }}
   actions:
     - variables:
         title: "{{ trigger.calendar_event.summary | default('Calendar event', true) }}"
@@ -142,6 +147,11 @@
           {% if vf9_lat is not none and vf9_lon is not none %}{{ vf9_lat }},{{ vf9_lon }}
           {%- elif phone_lat is not none %}{{ phone_lat }},{{ phone_lon }}
           {%- else %}{{ state_attr('zone.home', 'latitude') }},{{ state_attr('zone.home', 'longitude') }}{% endif %}
+    # Not a real address if Google Maps can't route to it from either car: stop quietly.
+    - condition: template
+      value_template: >-
+        {{ ((ioniq_route.routes | default([])) if ioniq_route is defined and ioniq_route is mapping else []) | count > 0
+           or ((vf9_route.routes | default([])) if vf9_route is defined and vf9_route is mapping else []) | count > 0 }}
     - variables:
         # Per car: by_phone / can_go are 'yes', 'no' or 'unknown'.
         cars: >-

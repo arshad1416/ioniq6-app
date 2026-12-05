@@ -91,7 +91,7 @@ def decide(*, title="Dinner", notes="", phone=HOME, ioniq=HOME, vf9=HOME,
     for name, tpl in ACTIONS[0]["variables"].items():
         v[name] = render(env, tpl, v)
     v["ioniq_route"], v["vf9_route"] = route(ioniq_km), route(vf9_km)
-    for name, tpl in ACTIONS[5]["variables"].items():
+    for name, tpl in ACTIONS[6]["variables"].items():
         v[name] = render(env, tpl, v)
     return v
 
@@ -99,7 +99,8 @@ def decide(*, title="Dinner", notes="", phone=HOME, ioniq=HOME, vf9=HOME,
 def test_actions_are_where_the_test_expects():
     assert ACTIONS[3]["response_variable"] == "ioniq_route"
     assert ACTIONS[4]["response_variable"] == "vf9_route"
-    assert "decision" in ACTIONS[5]["variables"]
+    assert ACTIONS[5]["condition"] == "template"
+    assert "decision" in ACTIONS[6]["variables"]
 
 
 @pytest.mark.parametrize("title,notes,tag", [
@@ -153,8 +154,8 @@ def test_unknown_vf9_range_never_lets_it_guess():
     assert decide(vf9_range=None)["pick"] == "unsure"
 
 
-def test_no_route_never_lets_it_guess():
-    assert decide(ioniq_km=None, vf9_km=None)["pick"] == "unsure"
+def test_no_route_for_one_car_never_lets_it_guess():
+    assert decide(vf9_km=None)["pick"] == "unsure"
 
 
 def test_no_phone_location_never_lets_it_guess():
@@ -169,3 +170,40 @@ def test_closer_car_wins_when_phone_is_near_both_but_one_is_closer_to_the_event(
 def test_details_line_reads_well():
     d = decide(phone=AWAY, ioniq=AWAY)["details"]
     assert d.startswith("Ioniq 6: by you, 291 km range, round trip needs ~58 km. VF9: 10.0 km from you")
+
+
+def where_ok(location, all_day=False):
+    tpl = AUTOMATION["conditions"][0]["value_template"]
+    trig = {"calendar_event": {"location": location, "all_day": all_day}}
+    return render(ha_env({}), tpl, {"trigger": trig})
+
+
+@pytest.mark.parametrize("location", [
+    "", "Zoom Meeting", "https://meet.google.com/abc-defg-hij", "Microsoft Teams Meeting",
+    "Online", "www.example.com", "Phone call", "TBD",
+])
+def test_skips_places_that_are_not_addresses(location):
+    assert where_ok(location) is False
+
+
+@pytest.mark.parametrize("location", [
+    "123 Main St W, Hamilton, ON", "Costco Ancaster", "Jackson Square, Hamilton",
+    "Calloway Dr, Waterdown",  # 'call' inside a word isn't a call
+])
+def test_keeps_real_places(location):
+    assert where_ok(location) is True
+
+
+def test_all_day_events_are_skipped():
+    assert where_ok("123 Main St W, Hamilton, ON", all_day=True) is False
+
+
+@pytest.mark.parametrize("ioniq_route,vf9_route,ok", [
+    (route(None), route(None), False),
+    (None, None, False),
+    (route(12), route(None), True),
+    (route(None), route(12), True),
+])
+def test_stops_when_google_cannot_route_to_the_place(ioniq_route, vf9_route, ok):
+    v = {k: r for k, r in (("ioniq_route", ioniq_route), ("vf9_route", vf9_route)) if r is not None}
+    assert render(ha_env({}), ACTIONS[5]["value_template"], v) is ok

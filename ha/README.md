@@ -4,9 +4,10 @@ Everything the phone app needs on the Home Assistant side lives here.
 
 | Path | What it is |
 | --- | --- |
-| `automations/27_ioniq6_walkaway_lock.yaml` | Walk-away lock (dry run until you switch it off). |
+| `automations/27_ioniq6_walkaway_lock.yaml` | Walk-away lock. Live (really locks) since 2026-12-05; turn `input_boolean.walk_away_lock_dry_run` on to go back to notify-only. |
 | `automations/28_ioniq6_locate_on_park.yaml` | Asks the car where it's parked when your phone leaves it. |
 | `automations/29_ioniq6_departure_prep.yaml` | Departure prep: 30 min before a timed Google Calendar event with a location, works out which car you'll take and starts 15 min of climate only if it's the Ioniq 6. A tag in the event ("Ioniq"/"i6" or "VF9"/"VinFast") decides; otherwise it checks whether your phone is by each car and whether each car's range covers the round trip (distance from the Google Travel Time integration), and asks for a tag when it can't tell. Skips events whose place is an online meeting, a link, or somewhere Google Maps can't route to. Dry run (notify only) unless the toggle helper `input_boolean.ioniq6_departure_prep_live` exists and is on. |
+| `automations/30_ioniq6_ha_watchdog.yaml` | HA watchdog: notifies the phone when the Hyundai integration is unavailable or hasn't read Bluelink for 2 hours, reloads it once, and says whether that fixed it. Never sends car commands. |
 | `custom_components/ioniq6_extras/` | The "Ioniq 6 Extras" add-on: parked location, valet mode, battery warming, the 360 camera and the off-peak charging window. |
 | `install.sh` | Copies all of it into `/opt/homeassistant`, backing up whatever it replaces. |
 

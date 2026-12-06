@@ -6,7 +6,7 @@ Everything the phone app needs on the Home Assistant side lives here.
 | --- | --- |
 | `automations/27_ioniq6_walkaway_lock.yaml` | Walk-away lock (dry run until you switch it off). |
 | `automations/28_ioniq6_locate_on_park.yaml` | Asks the car where it's parked when your phone leaves it. |
-| `automations/29_ioniq6_departure_prep.yaml` | Departure prep: 30 min before a timed Google Calendar event with a location, starts 15 min of climate. Dry run (notify only) unless the toggle helper `input_boolean.ioniq6_departure_prep_live` exists and is on. |
+| `automations/29_ioniq6_departure_prep.yaml` | Departure prep: 30 min before a timed Google Calendar event with a location, works out which car you'll take and starts 15 min of climate only if it's the Ioniq 6. A tag in the event ("Ioniq"/"i6" or "VF9"/"VinFast") decides; otherwise it checks whether your phone is by each car and whether each car's range covers the round trip (distance from the Google Travel Time integration), and asks for a tag when it can't tell. Skips events whose place is an online meeting, a link, or somewhere Google Maps can't route to. Dry run (notify only) unless the toggle helper `input_boolean.ioniq6_departure_prep_live` exists and is on. |
 | `custom_components/ioniq6_extras/` | The "Ioniq 6 Extras" add-on: parked location, valet mode, battery warming, the 360 camera and the off-peak charging window. |
 | `install.sh` | Copies all of it into `/opt/homeassistant`, backing up whatever it replaces. |
 
@@ -38,4 +38,4 @@ still only one Bluelink sign-in.
 | `ioniq6_extras.set_off_peak_charging` | Sets the off-peak window (`start`, `end` as 24-hour `HH:MM`) and `mode` (`off`, `prefer`, `only`), keeping the departure times. A car command, sent as the MyHyundai app sends it: `evc/srcfs` with the whole schedule, or `v2/rc/ev/reschargeset` on a Gen3 car. |
 | `ioniq6_extras.charge_schedule_info` | Read only. Returns the car's generation, which of those two requests a change would use, and the stored schedule. |
 
-Tests for the Bluelink client: `python -m pytest ha/tests` (needs pytest and Pillow).
+Tests for the Bluelink client and the departure-prep car choice: `python -m pytest ha/tests` (needs pytest, Pillow, Jinja2 and PyYAML).

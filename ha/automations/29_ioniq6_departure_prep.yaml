@@ -1,4 +1,5 @@
-# Ioniq 6: warm or cool the cabin before calendar events that have a place.
+# Ioniq 6: warm or cool the cabin before calendar events that have a place,
+# but only when the Ioniq 6 (not the VinFast VF9) is the car you'll take.
 # Installed by ha/install.sh as /opt/homeassistant/automations/29_ioniq6_departure_prep.yaml.
 #
 # Dry run by default. It only sends climate to the car while the helper
@@ -6,6 +7,23 @@
 # that helper (Settings > Devices & services > Helpers > Toggle, named
 # "Ioniq 6 departure prep live") and turns it on, it only notifies the phone.
 # A missing or unavailable helper counts as dry run, never as live.
+#
+# Which car:
+#   1. A tag in the event title or notes always wins: "Ioniq" (or "i6") or "VF9"
+#      (or "VinFast"). Both tags, or neither car able to go, means it only asks.
+#   2. Without a tag it checks, for each car: is your phone within 300 m of where
+#      the car is parked, and does the car's range cover the round trip from where
+#      it's parked to the event, with a margin? Distance comes from the Google
+#      Travel Time integration already in Home Assistant.
+#      - Only one car passes: that's the pick.
+#      - Both pass: the one parked closer to the event, if it's over 2 km closer.
+#        Otherwise it can't tell (e.g. both charged at home) and asks for a tag.
+#      - Anything it can't read (no location, no range) never rules a car out, so
+#        missing VF9 data leads to a question, not a guess.
+#   It skips, silently, events whose place is empty, a link, an online meeting
+#   (Zoom, Teams, Meet...), or anything Google Maps can't route to.
+#   It only ever prepares the Ioniq 6. For the VF9 it just says so: there is no
+#   VF9 control here.
 #
 # Calendars come from the Google Calendar integration already in Home Assistant.
 # Add or remove calendar.* entities under `triggers` to change which ones count.
@@ -15,9 +33,10 @@
 - id: ioniq6_departure_prep
   alias: "Ioniq 6: Departure prep"
   description: >-
-    30 minutes before a timed calendar event with a location, starts climate on the
-    Ioniq 6 if the car is off, not too low on charge and nobody is in it. While
-    "Ioniq 6 departure prep live" is off or missing it only notifies.
+    30 minutes before a timed calendar event with a location, works out whether you'll
+    take the Ioniq 6 or the VF9 (event tag first, then range, distance and whether your
+    phone is by the car), and starts climate on the Ioniq 6 only when it's the pick.
+    While "Ioniq 6 departure prep live" is off or missing it only notifies.
   mode: queued
   max: 5
   triggers:
@@ -30,26 +49,192 @@
       offset: "-0:30:0"
       entity_id: calendar.work
   conditions:
-    # Only events with somewhere to drive to, and not all-day events.
+    # Only timed events whose place is somewhere to drive to: not empty, not a link,
+    # not an online meeting. Places Google Maps can't route to are skipped below.
     - condition: template
       value_template: >-
-        {{ not trigger.calendar_event.all_day
-           and (trigger.calendar_event.location | default('', true) | trim) != '' }}
-    # Not while it's being driven.
-    - condition: state
-      entity_id: binary_sensor.ioniq_6_engine
-      state: "off"
+        {% set loc = trigger.calendar_event.location | default('', true) | trim | lower %}
+        {{ not trigger.calendar_event.all_day and loc != ''
+           and '://' not in loc and not loc.startswith('www.')
+           and not loc is search('\\b(zoom|teams|google meet|meet\\.google|webex|skype|online|virtual|phone|call|tbd|tba)\\b') }}
   actions:
     - variables:
         title: "{{ trigger.calendar_event.summary | default('Calendar event', true) }}"
         place: "{{ trigger.calendar_event.location | trim }}"
         starts: "{{ as_timestamp(trigger.calendar_event.start) | timestamp_custom('%-I:%M %p') }}"
-        soc: "{{ states('sensor.ioniq_6_ev_battery_level') | int(0) }}"
         live: "{{ is_state('input_boolean.ioniq6_departure_prep_live', 'on') }}"
         # Opens Google Maps straight into driving navigation (shows on the car via Android Auto).
         maps: >-
           {{ 'https://www.google.com/maps/dir/?api=1&travelmode=driving&dir_action=navigate&destination='
              ~ (place | urlencode) }}
+        # Tags: whole words in the title or notes, any case.
+        tag: >-
+          {% set text = (title ~ ' ' ~ (trigger.calendar_event.description | default('', true))) | lower %}
+          {% set i = text is search('\\b(ioniq|i6)\\b') %}
+          {% set v = text is search('\\b(vf ?9|vinfast)\\b') %}
+          {{ 'both' if i and v else 'ioniq' if i else 'vf9' if v else 'none' }}
+        # Tuning: phone counts as "by the car" within near_km; a car "can make it" when
+        # its range covers the round trip times margin, plus reserve_km left over.
+        near_km: 0.3
+        margin: 1.25
+        reserve_km: 20
+        tie_km: 2
+        # Where things are. none = unknown.
+        phone_lat: "{{ state_attr('device_tracker.oneplus_13', 'latitude') | float(none) }}"
+        phone_lon: "{{ state_attr('device_tracker.oneplus_13', 'longitude') | float(none) }}"
+        ioniq_lat: >-
+          {{ state_attr('device_tracker.ioniq_6_parked', 'latitude')
+             | default(state_attr('device_tracker.ioniq_6_location', 'latitude'), true) | float(none) }}
+        ioniq_lon: >-
+          {{ state_attr('device_tracker.ioniq_6_parked', 'longitude')
+             | default(state_attr('device_tracker.ioniq_6_location', 'longitude'), true) | float(none) }}
+        vf9_lat: "{{ states('sensor.vf9_rllv2cja5rh000847_vi_do_latitude') | float(none) }}"
+        vf9_lon: "{{ states('sensor.vf9_rllv2cja5rh000847_kinh_do_longitude') | float(none) }}"
+        ioniq_range: "{{ states('sensor.ioniq_6_ev_range') | float(none) }}"
+        vf9_range: "{{ states('sensor.vf9_rllv2cja5rh000847_quang_duong_du_kien') | float(none) }}"
+        soc: "{{ states('sensor.ioniq_6_ev_battery_level') | int(0) }}"
+
+    # 1. A tag decides it outright.
+    - if:
+        - condition: template
+          value_template: "{{ tag == 'vf9' }}"
+      then:
+        - action: notify.mobile_app_cph2655
+          data:
+            title: "Departure prep: VF9"
+            message: >-
+              {{ title }} at {{ starts }} is tagged VF9, so nothing was prepared on the Ioniq 6.
+            data:
+              clickAction: "{{ maps }}"
+        - stop: Tagged VF9
+    - if:
+        - condition: template
+          value_template: "{{ tag == 'both' }}"
+      then:
+        - action: notify.mobile_app_cph2655
+          data:
+            title: "Departure prep: which car?"
+            message: >-
+              {{ title }} at {{ starts }} mentions both the Ioniq and the VF9, so nothing
+              was prepared. Keep just one of them in the event to choose.
+            data:
+              clickAction: "{{ maps }}"
+        - stop: Tagged both
+    # 2. Driving distance from where each car is parked to the event. An unknown car
+    #    position still gets a valid origin (phone, then home) so the call can't fail
+    #    on input; its result is then ignored below.
+    - action: google_travel_time.get_travel_times
+      continue_on_error: true
+      response_variable: ioniq_route
+      data:
+        config_entry_id: 01M49DB1T3G771MXN5NJ327SQG
+        mode: driving
+        units: metric
+        destination: "{{ place }}"
+        origin: >-
+          {% if ioniq_lat is not none and ioniq_lon is not none %}{{ ioniq_lat }},{{ ioniq_lon }}
+          {%- elif phone_lat is not none %}{{ phone_lat }},{{ phone_lon }}
+          {%- else %}{{ state_attr('zone.home', 'latitude') }},{{ state_attr('zone.home', 'longitude') }}{% endif %}
+    - action: google_travel_time.get_travel_times
+      continue_on_error: true
+      response_variable: vf9_route
+      data:
+        config_entry_id: 01M49DB1T3G771MXN5NJ327SQG
+        mode: driving
+        units: metric
+        destination: "{{ place }}"
+        origin: >-
+          {% if vf9_lat is not none and vf9_lon is not none %}{{ vf9_lat }},{{ vf9_lon }}
+          {%- elif phone_lat is not none %}{{ phone_lat }},{{ phone_lon }}
+          {%- else %}{{ state_attr('zone.home', 'latitude') }},{{ state_attr('zone.home', 'longitude') }}{% endif %}
+    # Not a real address if Google Maps can't route to it from either car: stop quietly.
+    - condition: template
+      value_template: >-
+        {{ ((ioniq_route.routes | default([])) if ioniq_route is defined and ioniq_route is mapping else []) | count > 0
+           or ((vf9_route.routes | default([])) if vf9_route is defined and vf9_route is mapping else []) | count > 0 }}
+    - variables:
+        # Per car: by_phone / can_go are 'yes', 'no' or 'unknown'.
+        cars: >-
+          {% set ns = namespace(out={}) %}
+          {% for c in [
+               {'id': 'ioniq', 'name': 'Ioniq 6', 'lat': ioniq_lat, 'lon': ioniq_lon,
+                'range': ioniq_range, 'route': ioniq_route if ioniq_route is defined else none},
+               {'id': 'vf9', 'name': 'VF9', 'lat': vf9_lat, 'lon': vf9_lon,
+                'range': vf9_range, 'route': vf9_route if vf9_route is defined else none}] %}
+            {% set known = c.lat is not none and c.lon is not none %}
+            {% set routes = (c.route.routes if c.route is mapping and c.route.routes is defined else none) or [] %}
+            {% set km = (routes[0].distance_meters / 1000) | round(1)
+                        if known and routes | count > 0 and routes[0].distance_meters is number else none %}
+            {% set gap = distance(phone_lat, phone_lon, c.lat, c.lon)
+                         if known and phone_lat is not none and phone_lon is not none else none %}
+            {% set need = (km * 2 * margin + reserve_km) | round(0) if km is not none else none %}
+            {% set by_phone = 'unknown' if gap is none else ('yes' if gap <= near_km else 'no') %}
+            {% set can_go = 'unknown' if need is none or c.range is none
+                            else ('yes' if c.range >= need else 'no') %}
+            {% set ns.out = dict(ns.out, **{c.id: {'name': c.name, 'km': km, 'need': need,
+                 'range': c.range, 'gap': gap | round(1) if gap is not none else none,
+                 'by_phone': by_phone, 'can_go': can_go}}) %}
+          {% endfor %}
+          {{ ns.out }}
+        # One line per car, for the notification.
+        details: >-
+          {% set lines = namespace(v=[]) %}
+          {% for id in ['ioniq', 'vf9'] %}{% set c = cars[id] %}
+            {% set lines.v = lines.v + [c.name ~ ': '
+               ~ ('location unknown' if c.gap is none
+                  else ('by you' if c.by_phone == 'yes' else c.gap ~ ' km from you'))
+               ~ ', ' ~ ('range unknown' if c.range is none else c.range | int ~ ' km range')
+               ~ ('' if c.need is none else ', round trip needs ~' ~ c.need | int ~ ' km')] %}
+          {% endfor %}
+          {{ lines.v | join('. ') }}.
+        decision: >-
+          {% set i, v = cars.ioniq, cars.vf9 %}
+          {% set i_ok = i.by_phone != 'no' and i.can_go != 'no' %}
+          {% set v_ok = v.by_phone != 'no' and v.can_go != 'no' %}
+          {% if tag == 'ioniq' %}
+            {{ {'pick': 'ioniq', 'why': 'the event is tagged Ioniq'} }}
+          {% elif i_ok and not v_ok and i.by_phone == 'yes' %}
+            {% set why = 'the VF9 ' ~ ("isn't where you are" if v.by_phone == 'no' else "can't cover the round trip") %}
+            {{ {'pick': 'ioniq', 'why': why} }}
+          {% elif v_ok and not i_ok and v.by_phone == 'yes' %}
+            {% set why = 'the Ioniq 6 ' ~ ("isn't where you are" if i.by_phone == 'no' else "can't cover the round trip") %}
+            {{ {'pick': 'vf9', 'why': why} }}
+          {% elif i_ok and v_ok and 'unknown' not in [i.by_phone, i.can_go, v.by_phone, v.can_go]
+                  and (i.km - v.km) | abs > tie_km %}
+            {% set p = 'ioniq' if i.km < v.km else 'vf9' %}
+            {{ {'pick': p, 'why': 'both work, and the ' ~ cars[p].name ~ ' is parked closer to the event'} }}
+          {% elif not i_ok and not v_ok %}
+            {{ {'pick': 'none', 'why': "neither car is by you with enough range"} }}
+          {% else %}
+            {{ {'pick': 'unsure', 'why': "both cars could work"
+                if 'unknown' not in [i.by_phone, i.can_go, v.by_phone, v.can_go]
+                else "some car data is missing"} }}
+          {% endif %}
+        pick: "{{ decision.pick }}"
+        why: "{{ decision.why }}"
+    - if:
+        - condition: template
+          value_template: "{{ pick != 'ioniq' }}"
+      then:
+        - action: notify.mobile_app_cph2655
+          data:
+            title: >-
+              {{ 'Departure prep: VF9' if pick == 'vf9' else 'Departure prep: which car?' }}
+            message: >-
+              {{ title }} at {{ starts }} ({{ place }}):
+              {% if pick == 'vf9' %}looks like the VF9, because {{ why }}, so nothing was
+              prepared on the Ioniq 6.{% else %}couldn't pick a car ({{ why }}), so nothing was
+              prepared. Add "Ioniq" or "VF9" to the event to choose.{% endif %}
+              {{ details }}
+            data:
+              clickAction: "{{ maps }}"
+        - stop: Not the Ioniq 6
+
+    # 3. The Ioniq 6 is the pick.
+    # Not while it's being driven: you're already in it.
+    - condition: state
+      entity_id: binary_sensor.ioniq_6_engine
+      state: "off"
     - if:
         - condition: template
           value_template: "{{ soc < 20 }}"
@@ -58,7 +243,8 @@
           data:
             title: Departure prep skipped
             message: >-
-              {{ title }} at {{ starts }}: the battery is at {{ soc }}%, so climate wasn't started.
+              {{ title }} at {{ starts }}: picked the Ioniq 6 because {{ why }}, but the
+              battery is at {{ soc }}%, so climate wasn't started.
         - stop: Battery too low
     - if:
         - condition: template
@@ -68,8 +254,9 @@
           data:
             title: Departure prep (dry run)
             message: >-
-              {{ title }} at {{ starts }} ({{ place }}). The Ioniq 6 would start climate
-              now for 15 minutes (test only, nothing sent).
+              {{ title }} at {{ starts }} ({{ place }}). Picked the Ioniq 6 because {{ why }}.
+              It would start climate now for 15 minutes (test only, nothing sent).
+              {{ details | default('') }}
             data:
               clickAction: "{{ maps }}"
         - stop: Dry run
@@ -84,7 +271,7 @@
       data:
         title: Departure prep
         message: >-
-          Started climate on your Ioniq 6 for {{ title }} at {{ starts }} ({{ place }}).
-          Tap to navigate.
+          Started climate on your Ioniq 6 for {{ title }} at {{ starts }} ({{ place }}),
+          because {{ why }}. Tap to navigate.
         data:
           clickAction: "{{ maps }}"

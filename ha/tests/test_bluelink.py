@@ -77,6 +77,22 @@ def test_valet_activate_waits_for_the_car():
     assert api.calls[1][0] == "valet/activate" and api.calls[1][1]["pAuth"] == "PAUTH"
 
 
+@pytest.mark.parametrize(("mode", "ok"), [(0, True), (1, False)])
+def test_valet_unconfirmed_falls_back_to_status(mode, ok):
+    b, _ = make(
+        {
+            "valet/activate": FakeResponse(OK, {"transactionId": "T1"}),
+            "valet/lastvaletstatus": {**OK, "result": {"valetMode": mode}},
+        }
+    )
+    b._wait = lambda transaction: (_ for _ in ()).throw(bluelink.BluelinkError("The car didn't answer in time"))
+    if ok:
+        b.set_valet(True)
+    else:
+        with pytest.raises(bluelink.BluelinkError):
+            b.set_valet(True)
+
+
 def test_svm_limit_error_is_readable():
     err = {"responseHeader": {"responseCode": 1}, "error": {"errorCode": "7662"}}
     b, _ = make({"rfc/fndmcrsvm": err})

@@ -175,8 +175,16 @@ class Bluelink:
             "valet/activate" if on else "valet/deactivate", pin=True, body={"pin": self._pin}
         )
         transaction = headers.get("transactionId")
-        if transaction:
+        if not transaction:
+            return
+        try:
             self._wait(transaction)
+        except BluelinkError:
+            # Bluelink's command status can stay pending even after the car has
+            # switched (seen on the real car, 2026-12-06), so trust the valet
+            # status itself before calling it a failure.
+            if self.valet_status().on != on:
+                raise
 
     def _wait(self, transaction: str, timeout: int = 90) -> None:
         deadline = time.monotonic() + timeout
